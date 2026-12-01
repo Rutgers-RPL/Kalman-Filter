@@ -1,5 +1,6 @@
 %% Settings
-traj_file = 'pantheon_sustainer.csv';
+root = currentProject().RootFolder;
+traj_file = fullfile(root, 'Data', 'pantheon_sustainer.csv');
 t_pad = 10;          % s on the pad before liftoff 
 t_end = 55;          % s, just past apogee
 dt    = 0.005;       % s, 200 Hz
