@@ -125,3 +125,15 @@ figure; plot(t_est, est(2,:)); title('Velocity'); xlabel('time (s)'); xlim([t0 t
 
 figure; plot(t_est, est(3,:)); hold on; plot(acc(:,1), a_meas);
 legend('estimate', 'accel'); title('Acceleration'); xlabel('time (s)'); xlim([t0 t1]);
+
+%% Export CSVs
+% Filter estimate (one row per accel sample)
+T_est = table(t_est', est(1,:)', est(2,:)', est(3,:)', ...
+    'VariableNames', {'time_s', 'altitude_m', 'velocity_mps', 'accel_mps2'});
+writetable(T_est, 'far2026_estimate.csv');
+
+% Raw sensors (each at its own rate, so separate files)
+writetable(table(baro(:,1), baro(:,2), 'VariableNames', {'time_s', 'baro_alt_m'}), ...
+    'far2026_baro.csv');
+writetable(table(gps(:,1), gps(:,2), 'VariableNames', {'time_s', 'gps_alt_m'}), ...
+    'far2026_gps.csv');
