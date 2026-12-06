@@ -22,13 +22,25 @@ gyro_bias_true = deg2rad(0.1);   % rad/s
 % Sensors
 icm_limit = 32*g;   icm_sigma = 1.0;   icm_every = 1;
 bmi_limit = 24*g;   bmi_sigma = 1.0;   bmi_every = 1;
-bmp_sigma = 3.0;    bmp_every = 4;     bmp_max_alt = 9144;   % m
+bmp_sigma = 3.0;    bmp_every = 4;     bmp_min_p = 30000;   % Pa
 ms_sigma  = 3.0;    ms_every  = 4;
 
-% True biases
-acc_bias_true = 0.1;    % m/s^2
-bmp_bias_true = 15;     % m
-ms_bias_true  = -10;    % m
+% True sensor errors
+acc_bias_true = 0.1;     % m/s^2
+icm_scale_err = 0.01;    % fraction
+bmi_scale_err = -0.005;  % fraction
+bmp_bias_true = 15;      % m
+ms_bias_true  = -10;     % m
+
+% Atmosphere (launch day)
+h_pad_msl  = 1400;       % m
+T_pad_true = 35;         % C
+L_true     = 0.0065;     % K/m
+T_pad_meas = 35;         % C
+
+% Baro conversion: 'isa' or 'corrected'
+baro_conv = 'corrected';
+L_assumed = 0.0065;      % K/m
 
 % Filter config
 cfg.g                 = g;
@@ -71,9 +83,9 @@ for k = 1:N
 end
 bias_body = [0; 0; acc_bias_true];
 
-f_icm = f_body + bias_body + icm_sigma*randn(3, N);
+f_icm = (1 + icm_scale_err) * f_body + bias_body + icm_sigma*randn(3, N);
 f_icm = min(max(f_icm, -icm_limit), icm_limit);
-f_bmi = f_body + bias_body + bmi_sigma*randn(3, N);
+f_bmi = (1 + bmi_scale_err) * f_body + bias_body + bmi_sigma*randn(3, N);
 f_bmi = min(max(f_bmi, -bmi_limit), bmi_limit);
 
 %% AHRS
@@ -86,7 +98,7 @@ switch ahrs_mode
         gyro(1,:) = gradient(tilt, dt) + gyro_bias_true + gyro_sigma*randn(1, N);
 
         if strcmp(ahrs_mode, 'teammate_padinit')
-            f_pad = mean(f_icm(:, t < 0), 2);
+            f_pad = mean(f_icm(:, t < 0), 2);   %#ok<UNRCH>
             tilt0 = atan2(f_pad(2), f_pad(3));
             q = [cos(tilt0/2); sin(tilt0/2); 0; 0];
         else
@@ -105,9 +117,15 @@ switch ahrs_mode
 end
 
 %% Barometers
-z_bmp = h_true + bmp_bias_true + bmp_sigma*randn(1, N);
-z_bmp(h_true > bmp_max_alt) = NaN;
-z_ms  = h_true + ms_bias_true + ms_sigma*randn(1, N);
+g0 = 9.80665;  Rgas = 287.05;
+p_pad  = 101325 * (1 - h_pad_msl/44330)^5.255;
+T0     = T_pad_true + 273.15;
+p_true = p_pad * (1 - L_true*h_true/T0).^(g0/(Rgas*L_true));
+
+h_baro = baro_alt(p_true, p_pad, baro_conv, T_pad_meas, L_assumed);
+z_bmp  = h_baro + bmp_bias_true + bmp_sigma*randn(1, N);
+z_bmp(p_true < bmp_min_p) = NaN;
+z_ms   = h_baro + ms_bias_true  + ms_sigma*randn(1, N);
 
 %% Filter inputs
 idx = 1:N;
@@ -131,9 +149,11 @@ in.q     = q_ahrs;
 err = est_s(1,:) - h_true;
 tilt_est = 2*atan2(q_ahrs(2,:), q_ahrs(1,:));
 
-fprintf('AHRS mode: %s\n', ahrs_mode);
+fprintf('AHRS: %s   baro: %s   L_true %.4f   scale err %.3f / %.3f\n', ...
+        ahrs_mode, baro_conv, L_true, icm_scale_err, bmi_scale_err);
 fprintf('apogee error: %+.1f m\n', err(i_apo));
 fprintf('worst altitude error after liftoff: %.1f m\n', max(abs(err(t > 0))));
+fprintf('baro conversion error at apogee: %+.1f m\n', h_baro(i_apo) - h_true(i_apo));
 fprintf('attitude error at apogee: %+.1f deg\n', rad2deg(tilt_est(i_apo) - tilt(i_apo)));
 fprintf('b_acc %+.3f m/s^2 (true %+.3f)\n', est_s(4,i_lo), acc_bias_true);
 fprintf('b_bmp %+.1f m (true %+.1f)\n', est_s(5,i_lo), bmp_bias_true);
@@ -163,7 +183,10 @@ fprintf('\nwrote estimator_vectors.csv (%d x %d)\n', N, numel(names));
 %% Plots
 figure; plot(t, err); hold on; plot(t, bound); plot(t, -bound);
 xline(0, '--', 'liftoff');
-legend('error', '+3\sigma', '-3\sigma'); title(['Altitude error (' ahrs_mode ')']); xlabel('time (s)');
+legend('error', '+3\sigma', '-3\sigma'); title(['Altitude error (' ahrs_mode ', ' baro_conv ')']); xlabel('time (s)');
+
+figure; plot(t, h_baro - h_true); xline(0, '--', 'liftoff');
+title('Baro conversion error (m)'); xlabel('time (s)');
 
 figure; plot(t, rad2deg(tilt), 'k', 'LineWidth', 2); hold on; plot(t, rad2deg(tilt_est));
 xline(0, '--', 'liftoff');
@@ -283,6 +306,17 @@ function R = quat_to_rotm(q)
     R = [1-2*(y^2+z^2),   2*(x*y-w*z),   2*(x*z+w*y);
            2*(x*y+w*z), 1-2*(x^2+z^2),   2*(y*z-w*x);
            2*(x*z-w*y),   2*(y*z+w*x), 1-2*(x^2+y^2)];
+end
+
+function h = baro_alt(p, p_pad, conv, T_pad_C, L)
+    % altitude above the pad from pressure (Pa)
+    switch conv
+        case 'isa'
+            h = 44330*(1 - (p/101325).^(1/5.255)) - 44330*(1 - (p_pad/101325).^(1/5.255));
+        case 'corrected'
+            T0 = T_pad_C + 273.15;
+            h = T0/L * (1 - (p/p_pad).^(287.05*L/9.80665));
+    end
 end
 
 %% Test harness
